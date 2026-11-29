@@ -1,10 +1,11 @@
 # OTUS Microservice Architecture
 
-Репозиторий объединяет три работы: User Service, Stream Processing (Billing, Order и Notification) и Distributed Transactions (Saga для заказа). Ниже приведена навигация по основным разделам:
+Репозиторий объединяет User Service, Stream Processing (Billing, Order и Notification), Distributed Transactions (Saga для заказа) и идемпотентное создание заказа.
 
 - [User Service](#функциональность) — аутентификация, профиль, Kubernetes и Postman;
 - [Stream Processing](#stream-processing) — Kafka, сервисы, развёртывание и E2E-сценарий;
 - [Distributed Transactions](#домашнее-задание-распределенная-транзакция-заказа) — Saga, конфигурация, Kubernetes и Newman;
+- [Идемпотентное создание заказа](docs/idempotent-orders.md) — контракт, обновление Order Service и Postman;
 - [Monitoring](#monitoring) и [централизованное логирование](#централизованное-логирование).
 
 
@@ -556,7 +557,7 @@ kubectl get svc -n m
 kubectl get ingress -n m
 ```
 
-Deployment запускает две реплики User Service. Stream Processing deployment и порядок запуска четырёх сервисов приведены в разделе [Развёртывание Stream Processing](#развёртывание-stream-processing).
+Deployment запускает две реплики User Service. Порядок запуска четырёх сервисов приведён в разделе [Развёртывание Kubernetes](#развёртывание-kubernetes).
 
 ---
 
@@ -858,7 +859,7 @@ k8s/
 - `11-kafka.yaml` — Kafka KRaft broker и topics;
 - `12-stream-services.yaml` — ConfigMaps, Deployments и Services Billing/Order/Notification;
 - `13-databases-job.yaml` — создание отдельных баз сервисов;
-- `14-stream-ingress.yaml` — маршрутизация публичных API четырёх сервисов;
+- `14-stream-ingress.yaml` — маршрутизация `/billing`, `/orders` и `/notifications`;
 - `postgres-values.yaml` — PostgreSQL Helm values.
 
 JWT signing key создается отдельным Kubernetes Secret:
@@ -873,7 +874,7 @@ user-service-jwt-secret
 
 ## Архитектура
 
-Система состоит из четырёх сервисов с отдельными базами данных. Внешние команды выполняются по HTTP; взаимодействие бизнес-сервисов выполняется через Kafka по схеме Event Collaboration. Регистрация создаёт `UserRegistered`, создание заказа создаёт `OrderCreated`, а Billing публикует `PaymentSucceeded` или `PaymentFailed`. User/Order/Billing используют transactional outbox. Consumer groups Order и Notification независимы.
+В асинхронной оплате участвуют четыре сервиса с отдельными базами данных. Клиент вызывает сервисы по HTTP, а сервисы обмениваются событиями через Kafka по схеме Event Collaboration. Регистрация создаёт `UserRegistered`, асинхронное создание заказа публикует `OrderCreated`, а Billing публикует `PaymentSucceeded` или `PaymentFailed`. User, Order и Billing используют transactional outbox. У Order и Notification отдельные consumer groups.
 
 Полные схемы вариантов `0. Только HTTP`, `1. HTTP + события уведомлений`, `2. Event Collaboration` и выбранного варианта `3` с Mermaid-исходниками и изображениями SVG находятся в [docs/architecture.md](docs/architecture.md). Контракты: [OpenAPI](docs/openapi.yaml), [AsyncAPI](docs/asyncapi.yaml).
 
@@ -885,7 +886,7 @@ user-service-jwt-secret
 |---|---|---|---|
 | User Service | Регистрация, login, JWT, профиль | `/auth/register`, `/auth/login`, `/profile`, `/users/{id}` | `users` |
 | Billing Service | Счета, баланс, пополнение, списание и история | `/billing/accounts/me`, `/billing/accounts/me/deposit` | `billing` |
-| Order Service | Заказы и статус оплаты | `POST /orders`, `GET /orders/{id}` | `orders` |
+| Order Service | Создание заказов и статус оплаты | `POST /orders`, `POST /orders/idempotent`, `GET /orders/{id}` | `orders` |
 | Notification Service | Сохранение результатов оплаты | `GET /notifications` | `notifications` |
 
 Billing, Order и Notification валидируют подпись, срок действия и `userId` JWT с тем же `JWT_SECRET`, что и User Service. Все публичные операции определяют владельца из проверенного токена. Email для сообщений попадает в новый JWT claim при login и затем переносится через события.
@@ -914,15 +915,15 @@ Testcontainers-тесты Billing проверяют создание счёта
 
 ## Docker build
 
-Соберите четыре отдельных образа. Для локального Minikube можно собирать образы непосредственно в Docker daemon Minikube:
+Соберите четыре образа с тегами из `k8s/05-deployment.yaml` и `k8s/12-stream-services.yaml`. Для локального Minikube можно собирать образы непосредственно в Docker daemon Minikube.
 
 ```bash
 minikube start --driver=docker
 eval "$(minikube docker-env)"
 docker build -t user-service:stream-processing --build-arg SERVICE=user-service --build-arg HTTP_PORT=8000 .
-docker build -t billing-service:stream-processing --build-arg SERVICE=billing-service --build-arg HTTP_PORT=8001 .
-docker build -t order-service:stream-processing --build-arg SERVICE=order-service --build-arg HTTP_PORT=8002 .
-docker build -t notification-service:stream-processing --build-arg SERVICE=notification-service --build-arg HTTP_PORT=8003 .
+docker build -t billing-service:distributed-transactions --build-arg SERVICE=billing-service --build-arg HTTP_PORT=8001 .
+docker build -t order-service:idempotency-fix1 --build-arg SERVICE=order-service --build-arg HTTP_PORT=8002 .
+docker build -t notification-service:distributed-transactions --build-arg SERVICE=notification-service --build-arg HTTP_PORT=8003 .
 ```
 
 Корневой Dockerfile использует Gradle multi-module build и включает общий модуль контрактов и JWT/outbox. Для внешнего registry поменяйте теги на `REGISTRY/...` и отправьте каждый образ через `docker push`.
@@ -935,7 +936,13 @@ minikube image load user-service:stream-processing
 minikube image ls | grep user-service
 ```
 
-Аналогично загрузите образы Billing, Order и Notification, если собирали их вне Minikube. Убедитесь, что Deployment использует тег `*:stream-processing` и `imagePullPolicy: IfNotPresent`. Не смешивайте способы сборки без проверки текущего Docker context/daemon.
+Если собрали остальные образы вне Minikube, загрузите их с теми же тегами.
+
+```bash
+minikube image load billing-service:distributed-transactions
+minikube image load order-service:idempotency-fix1
+minikube image load notification-service:distributed-transactions
+```
 
 ## Развёртывание Kubernetes
 
@@ -970,12 +977,11 @@ kubectl rollout status statefulset/kafka --namespace m --timeout=300s
 kubectl wait --for=condition=complete job/kafka-topics --namespace m --timeout=180s
 ```
 
-4. Примените ConfigMaps и создайте три отдельные базы Billing, Order, Notification. User база `users` создаётся PostgreSQL Helm values:
+4. Создайте базы `billing`, `orders`, `notifications`, `inventory` и `delivery`. Базу `users` создаёт Helm chart PostgreSQL.
 
 ```bash
 kubectl apply -f k8s/02-configmap.yaml --namespace m
 kubectl apply -f k8s/03-migration-configmap.yaml --namespace m
-kubectl apply -f k8s/12-stream-services.yaml --namespace m
 kubectl apply -f k8s/13-databases-job.yaml --namespace m
 kubectl wait --for=condition=complete job/stream-processing-databases --namespace m --timeout=180s
 ```
@@ -989,6 +995,7 @@ kubectl wait --for=condition=complete job/user-service-migration --namespace m -
 kubectl apply -f k8s/05-deployment.yaml --namespace m
 kubectl apply -f k8s/06-service.yaml --namespace m
 kubectl apply -f k8s/07-ingress.yaml --namespace m
+kubectl apply -f k8s/12-stream-services.yaml --namespace m
 kubectl apply -f k8s/14-stream-ingress.yaml --namespace m
 kubectl rollout status deployment/user-service --namespace m --timeout=300s
 kubectl rollout status deployment/billing-service --namespace m --timeout=300s
@@ -1017,14 +1024,6 @@ kubectl get pods,services,ingress -n m
 
 Сценарий проверяет создание Billing-счёта после регистрации, пополнение на 1500, списание 700, остаток 800, положительное уведомление, затем заказ на 2000, неизменный остаток 800 и отрицательное уведомление с причиной `INSUFFICIENT_BALANCE`.
 
-Актуальные результаты проверок:
-
-| Проверка | Результат |
-|---|---|
-| `./gradlew clean test` | 52 теста успешно |
-| Distributed Transactions Newman | 19 assertions, 0 failures |
-| Stream Processing Newman | 39 assertions, 0 failures |
-
 Количество HTTP-запросов Stream Processing меняется в зависимости от числа polling-повторов асинхронных операций.
 
 Прямой запуск коллекции:
@@ -1034,8 +1033,6 @@ npx newman run postman/stream-processing.postman_collection.json \
   -e postman/stream-processing.postman_environment.json \
   --timeout-request 15000
 ```
-
-В проверенном прогоне были подтверждены регистрация, создание счёта через событие, пополнение, успешное списание ровно один раз, уведомление об успехе, отказ при недостатке средств, неизменность баланса и уведомление об отказе. Это подтверждает E2E-сценарии, но не является отдельным тестом восстановления после сбоев или всех сценариев дублирования событий.
 
 ## Диагностика Outbox и Kafka
 
@@ -1099,27 +1096,21 @@ kubectl logs -n m job/user-service-migration
 kubectl create namespace m --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-Собрать образы в Docker daemon Minikube и развернуть Inventory/Delivery (перед этим должен быть установлен базовый стек этого репозитория, в том числе Kafka и сервисы из `k8s/12-stream-services.yaml`). Обновленный DB Job создает также базы `inventory` и `delivery`; если прежняя версия Job уже создана, удалите ее перед повторным применением:
+Разверните базовый стек по разделу [Развёртывание Kubernetes](#развёртывание-kubernetes), включая Billing и Order. Если вы обновляете установку, в которой Job ещё не создавал базы `inventory` и `delivery`, запустите его заново.
 
 ```bash
-eval $(minikube docker-env)
 kubectl delete job stream-processing-databases -n m --ignore-not-found
-kubectl apply -f k8s/13-databases-job.yaml
+kubectl apply -f k8s/13-databases-job.yaml -n m
 kubectl wait --for=condition=complete job/stream-processing-databases -n m --timeout=180s
-for service in order-service billing-service inventory-service delivery-service; do
-  case "$service" in
-    billing-service) port=8001 ;;
-    order-service) port=8002 ;;
-    inventory-service) port=8003 ;;
-    delivery-service) port=8004 ;;
-  esac
-  docker build -t ${service}:distributed-transactions --build-arg SERVICE=${service} --build-arg HTTP_PORT=${port} .
-done
-kubectl apply -f k8s/saga/inventory-delivery.yaml
-kubectl set image deployment/order-service order-service=order-service:distributed-transactions -n m
-kubectl set image deployment/billing-service billing-service=billing-service:distributed-transactions -n m
-kubectl rollout status deployment/order-service -n m
-kubectl rollout status deployment/billing-service -n m
+```
+
+Соберите образы Inventory и Delivery и разверните их в Minikube.
+
+```bash
+eval "$(minikube docker-env)"
+docker build -t inventory-service:distributed-transactions --build-arg SERVICE=inventory-service --build-arg HTTP_PORT=8003 .
+docker build -t delivery-service:distributed-transactions --build-arg SERVICE=delivery-service --build-arg HTTP_PORT=8004 .
+kubectl apply -f k8s/saga/inventory-delivery.yaml -n m
 kubectl rollout status deployment/inventory-service -n m
 kubectl rollout status deployment/delivery-service -n m
 ```
@@ -1473,3 +1464,6 @@ helm uninstall prometheus -n monitoring
 minikube stop
 ```
 
+## ДЗ: идемпотентность API (занятие 34)
+
+Контракт `POST /orders/idempotent`, установка в namespace `m` и запуск Postman описаны в [документации по идемпотентному созданию заказа](docs/idempotent-orders.md).
