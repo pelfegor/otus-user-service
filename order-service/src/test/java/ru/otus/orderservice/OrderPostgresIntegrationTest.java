@@ -47,6 +47,7 @@ class OrderPostgresIntegrationTest {
     }
 
     @Autowired OrderService orders;
+    @Autowired ru.otus.orderservice.service.IdempotentOrderService idempotent;
     @Autowired JdbcClient jdbc;
     @Autowired RestClient.Builder restClientBuilder;
     private MockRestServiceServer participants;
@@ -62,7 +63,7 @@ class OrderPostgresIntegrationTest {
 
     @BeforeEach
     void clean() {
-        jdbc.sql("TRUNCATE outbox_events, payment_events, customer_orders RESTART IDENTITY CASCADE").update();
+        jdbc.sql("TRUNCATE order_idempotency, outbox_events, payment_events, customer_orders RESTART IDENTITY CASCADE").update();
         participants = MockRestServiceServer.bindTo(restClientBuilder).build();
         expectSuccess("http://localhost:8001/billing/orders/1/charge", HttpMethod.POST);
         expectSuccess("http://localhost:8003/inventory/reservations", HttpMethod.POST);
@@ -98,6 +99,48 @@ class OrderPostgresIntegrationTest {
                 "slot-1", new BigDecimal("50.00"));
         assertThatThrownBy(() -> orders.getOwned(created.id(), 8)).isInstanceOf(AccessDeniedException.class);
         participants.verify();
+    }
+
+    @Test
+    void replayKeepsOriginalBodyEvenAfterPaymentAndRejectsChangedPrice() {
+        String original = idempotent.create(7, "buyer@example.com", "key-1", new BigDecimal("50.00"));
+        orders.applyPayment("payment-1", 1, 7, new BigDecimal("50.00"), "PAID");
+        assertThat(idempotent.create(7, "buyer@example.com", "key-1", new BigDecimal("50.0")))
+                .isEqualTo(original);
+        assertThatThrownBy(() -> idempotent.create(7, "buyer@example.com", "key-1", new BigDecimal("60.00")))
+                .isInstanceOf(ru.otus.orderservice.service.IdempotentOrderService.IdempotencyConflictException.class);
+        assertThat(jdbc.sql("SELECT count(*) FROM customer_orders").query(Long.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT count(*) FROM outbox_events").query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentRetriesCreateOneOrderAndOneOutboxEvent() throws Exception {
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var calls = new java.util.ArrayList<java.util.concurrent.Future<String>>();
+            for (int i = 0; i < 8; i++) calls.add(pool.submit(() -> {
+                start.await();
+                return idempotent.create(7, "buyer@example.com", "parallel", new BigDecimal("50.00"));
+            }));
+            start.countDown();
+            String first = calls.getFirst().get(20, java.util.concurrent.TimeUnit.SECONDS);
+            for (var call : calls) assertThat(call.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(first);
+        }
+        assertThat(jdbc.sql("SELECT count(*) FROM customer_orders").query(Long.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT count(*) FROM outbox_events").query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void failedTransactionCanBeRetriedAndKeysAreScopedToUser() {
+        assertThatThrownBy(() -> idempotent.create(7, "", "retry", new BigDecimal("50.00")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(jdbc.sql("SELECT count(*) FROM order_idempotency").query(Long.class).single()).isZero();
+        String first = idempotent.create(7, "buyer@example.com", "retry", new BigDecimal("50.00"));
+        String otherUser = idempotent.create(8, "other@example.com", "retry", new BigDecimal("50.00"));
+        String otherKey = idempotent.create(7, "buyer@example.com", "new", new BigDecimal("50.00"));
+        assertThat(otherUser).isNotEqualTo(first);
+        assertThat(otherKey).isNotEqualTo(first);
+        assertThat(jdbc.sql("SELECT count(*) FROM customer_orders").query(Long.class).single()).isEqualTo(3);
     }
 
     private void expectSuccess(String url, HttpMethod method) {
