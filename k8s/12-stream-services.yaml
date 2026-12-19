@@ -122,7 +122,7 @@ spec:
     spec:
       containers:
         - name: order-service
-          image: order-service:distributed-transactions
+          image: order-service:idempotency-fix1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

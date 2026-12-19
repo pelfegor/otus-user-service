@@ -1,0 +1,500 @@
+{
+  "info": {
+    "name": "OTUS — Идемпотентное создание заказа",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Run collection in order. Registration/login are automatic. Checks replay, conflict, validation, new key and concurrent requests."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://arch.homework"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Register user",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/auth/register",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "auth",
+            "register"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\",\n  \"firstName\": \"Stream\",\n  \"lastName\": \"Student\",\n  \"email\": \"{{email}}\",\n  \"phone\": \"+79990000001\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const runId = Date.now().toString() + \"-\" + Math.floor(Math.random() * 1000000).toString();",
+              "pm.collectionVariables.set(\"runId\", runId);",
+              "pm.collectionVariables.set(\"username\", \"stream-\" + runId);",
+              "pm.collectionVariables.set(\"email\", \"stream-\" + runId + \"@example.com\");",
+              "pm.collectionVariables.set(\"password\", \"Password123!\");",
+              "pm.collectionVariables.set(\"accountPollAttempts\", \"0\");",
+              "pm.collectionVariables.set(\"paidOrderPollAttempts\", \"0\");",
+              "pm.collectionVariables.set(\"successNotificationPollAttempts\", \"0\");",
+              "pm.collectionVariables.set(\"failedOrderPollAttempts\", \"0\");",
+              "pm.collectionVariables.set(\"failureNotificationPollAttempts\", \"0\");",
+              "pm.collectionVariables.set(\"idemKey\", \"order-\" + runId);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"registration returns 201 Created\", function () { pm.response.to.have.status(201); });",
+              "const user = pm.response.json();",
+              "pm.expect(user.id).to.be.a(\"number\");",
+              "pm.collectionVariables.set(\"userId\", String(user.id));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Login",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/auth/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "auth",
+            "login"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"login returns 200\", function () { pm.response.to.have.status(200); });",
+              "const result = pm.response.json();",
+              "pm.expect(result.accessToken).to.be.a(\"string\").and.not.empty;",
+              "pm.collectionVariables.set(\"accessToken\", result.accessToken);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50.00}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.collectionVariables.set(\"originalBody\", pm.response.text());",
+              "pm.collectionVariables.set(\"orderId\", pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Repeat exact request",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50.00}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.test(\"Same response bytes\", () => pm.expect(pm.response.text()).to.eql(pm.collectionVariables.get(\"originalBody\")));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Equivalent price and different formatting",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{ \"price\" : 50.0 }"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.test(\"Same response\", () => pm.expect(pm.response.text()).to.eql(pm.collectionVariables.get(\"originalBody\")));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Conflict: same key, changed price",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":51}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "New key creates another order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}-new"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "pm.test(\"Different order\", () => pm.expect(pm.response.json().id).not.to.eql(Number(pm.collectionVariables.get(\"orderId\"))));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Missing key",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Invalid key",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "invalid key"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Invalid price does not consume key",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}-validation"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":-1}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Retry corrected request after validation failure",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}-validation"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Concurrent retries",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "url": "{{baseUrl}}/orders/idempotent",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"price\":50}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+              "const key = pm.collectionVariables.get(\"idemKey\") + \"-parallel\";",
+              "const responses = [];",
+              "for (let i = 0; i < 8; i++) {",
+              "  pm.sendRequest({url: pm.variables.get(\"baseUrl\") + \"/orders/idempotent\", method: \"POST\", header: {\"Content-Type\":\"application/json\", \"Authorization\":\"Bearer \" + pm.collectionVariables.get(\"accessToken\"), \"Idempotency-Key\":key}, body:{mode:\"raw\",raw:JSON.stringify({price:50})}}, (err, res) => {",
+              "    pm.test(\"Concurrent response \" + i, () => { pm.expect(err).to.equal(null); pm.expect(res.code).to.equal(202); });",
+              "    if (!err) responses.push(res.text());",
+              "    if (responses.length === 8) pm.test(\"All concurrent responses identical\", () => pm.expect(new Set(responses).size).to.equal(1));",
+              "  });",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

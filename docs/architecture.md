@@ -1,6 +1,6 @@
 # OTUS Stream Processing: архитектурные варианты
 
-Выбран вариант **3 — Event Collaboration**. Клиент вызывает сервисы по HTTP, а сервисы обмениваются результатами бизнес-операций через Kafka. Синхронных HTTP-вызовов между User, Billing, Order и Notification нет.
+Для асинхронной оплаты выбран вариант **3 — Event Collaboration**. Клиент вызывает сервисы по HTTP, а сервисы обмениваются результатами бизнес-операций через Kafka. Синхронная Saga с вызовами Billing, Inventory и Delivery описана в [README](../README.md#домашнее-задание-распределенная-транзакция-заказа).
 
 ## 0. Только HTTP
 
@@ -143,7 +143,7 @@ sequenceDiagram
     Kafka-->>Notify: сохранить уведомление
 ```
 
-REST IDL содержит публичные API: `POST /auth/register`, `POST /auth/login`, `GET /billing/accounts/me`, `POST /billing/accounts/me/deposit`, `POST /orders`, `GET /orders/{id}`, `GET /notifications`. Их полные схемы находятся в [`openapi.yaml`](openapi.yaml). Событийный IDL включает `users.registered` (`UserRegistered`), `orders.created` (`OrderCreated`), `payments.succeeded` (`PaymentSucceeded`) и `payments.failed` (`PaymentFailed`); полные схемы находятся в [`asyncapi.yaml`](asyncapi.yaml). Изменение бизнес-данных и создание исходящего события атомарны благодаря transactional outbox.
+После регистрации Billing открывает счёт по событию `users.registered`. Запросы `POST /orders` только с полем `price` и `POST /orders/idempotent` инициируют асинхронную оплату через `orders.created`. Billing сообщает результат через `payments.succeeded` или `payments.failed`. Изменение бизнес-данных и запись исходящего события выполняются в одной транзакции. [OpenAPI](openapi.yaml), [AsyncAPI](asyncapi.yaml).
 
 ![Sequence diagram: Event Collaboration](diagrams/event-collaboration.svg)
 
@@ -168,16 +168,17 @@ Outbox publisher опрашивает PostgreSQL, отправляет Kafka rec
 
 - User Service хранит пользователей и собственный outbox.
 - Billing Service хранит `accounts`, `transactions` и outbox.
-- Order Service хранит `customer_orders`, `payment_events` и outbox.
+- Order Service хранит `customer_orders`, `payment_events`, `order_idempotency`, `order_saga_steps` и outbox.
 - Notification Service хранит `notifications`.
 - Между базами и сервисами нет внешних ключей. Billing transaction ссылается только на локальный Billing account.
 
 ### Идемпотентность и согласованность
 
 - Billing уникально сохраняет `order_id` в `transactions`; `accounts.balance` ограничен снизу нулём и изменяется условным SQL UPDATE под блокировкой счёта.
+- `POST /orders/idempotent` атомарно сохраняет ключ пользователя, исходный ответ, заказ и событие `orders.created`. Повтор с тем же ключом и суммой возвращает сохранённый ответ. [Контракт идемпотентного создания](idempotent-orders.md).
 - Order уникально сохраняет входящий `eventId` и меняет статус только из `PENDING`.
 - Notification использует уникальный `event_id` и `ON CONFLICT DO NOTHING`.
-- Kafka listeners повторяют необработанные записи с задержкой; запись, которую нельзя обработать, удерживает partition до исправления причины.
+- Kafka listeners настроены на четыре повторные попытки с интервалом в секунду и отправку необработанных записей в `.DLT`. Если при обработке `orders.created` у пользователя так и не появился счёт, Billing сохраняет результат `ACCOUNT_NOT_FOUND` и записывает `PaymentFailed` в outbox.
 - Согласованность между сервисами eventual. Сразу после регистрации или создания заказа клиент может увидеть отсутствие счёта или статус `PENDING`.
 
 ### Подписи REST и событий
@@ -186,4 +187,4 @@ Outbox publisher опрашивает PostgreSQL, отправляет Kafka rec
 
 ## Локальная разработка
 
-Запуск всех модулей и инфраструктуры описан в корневом [README](../README.md). Для каждого сервиса можно использовать отдельную PostgreSQL database на локальном PostgreSQL; K8s-манифесты создают `billing`, `orders`, `notifications` отдельно от `users`.
+Запуск модулей и инфраструктуры описан в корневом [README](../README.md). В Kubernetes Helm создаёт базу `users`, а `k8s/13-databases-job.yaml` создаёт базы `billing`, `orders`, `notifications`, `inventory` и `delivery` в том же экземпляре PostgreSQL.

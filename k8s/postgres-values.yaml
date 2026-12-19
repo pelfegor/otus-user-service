@@ -6,7 +6,6 @@ auth:
   username: app_user
   database: users
   existingSecret: user-service-db-secret
-
   secretKeys:
     adminPasswordKey: postgres-password
     userPasswordKey: password
@@ -15,3 +14,11 @@ primary:
   persistence:
     enabled: true
     size: 1Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

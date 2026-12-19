@@ -5,3 +5,5 @@ databaseChangeLog:
       file: db/changelog/changes/002-saga-order-columns.sql
   - include:
       file: db/changelog/changes/003-saga-state.sql
+  - include:
+      file: db/changelog/changes/004-idempotency.sql
