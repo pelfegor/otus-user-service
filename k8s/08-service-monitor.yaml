@@ -10,6 +10,7 @@ spec:
   namespaceSelector:
     matchNames:
       - default
+      - m
 
   selector:
     matchLabels:

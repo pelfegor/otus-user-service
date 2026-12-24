@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parcel
+  namespace: m
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: parcel}
+  template:
+    metadata:
+      labels: {app: parcel}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: parcel
+          image: parcel:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /app/index.html, port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parcel
+  namespace: m
+spec:
+  selector: {app: parcel}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: parcel
+  namespace: m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: arch.homework
+      http:
+        paths:
+          - path: /app
+            pathType: Prefix
+            backend:
+              service:
+                name: parcel
+                port: {number: 8080}
